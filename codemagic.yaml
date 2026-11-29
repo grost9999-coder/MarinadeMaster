@@ -8,6 +8,9 @@ workflows:
       cocoapods: default
       vars:
         BUNDLE_ID: com.grost9999.marinademaster
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.grost9999.marinademaster
     triggering:
       events:
         - push
@@ -15,11 +18,8 @@ workflows:
         - pattern: main
           include: true
     scripts:
-      - name: Set up code signing
+      - name: Use profiles
         script: |
-          keychain initialize
-          app-store-connect fetch-signing-files "com.grost9999.marinademaster" --type IOS_APP_STORE --create
-          keychain add-certificates
           xcode-project use-profiles
       - name: Build iOS IPA
         script: |
