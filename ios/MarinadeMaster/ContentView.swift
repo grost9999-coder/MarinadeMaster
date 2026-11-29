@@ -24,6 +24,7 @@ struct RecipeListView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \RecipeRecord.createdAt, order: .reverse) private var recipes: [RecipeRecord]
     @State private var showEditor = false
+    @State private var showImport = false
 
     var body: some View {
         NavigationStack {
@@ -47,10 +48,14 @@ struct RecipeListView: View {
             .navigationTitle("醃製配方")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showEditor = true } label: { Image(systemName: "plus") }
+                    Menu {
+                        Button { showEditor = true } label: { Label("手動新增配方", systemImage: "square.and.pencil") }
+                        Button { showImport = true } label: { Label("從圖片匯入", systemImage: "text.viewfinder") }
+                    } label: { Image(systemName: "plus") }
                 }
             }
             .sheet(isPresented: $showEditor) { RecipeEditorView() }
+            .sheet(isPresented: $showImport) { RecipeImportView() }
         }
     }
 }
@@ -71,11 +76,17 @@ struct RecipeDetailView: View {
             ForEach(Dictionary(grouping: ingredients, by: \.group).keys.sorted(), id: \.self) { group in
                 Section(group) {
                     ForEach(ingredients.filter { $0.group == group }) { item in
-                        HStack {
-                            Text(item.name)
-                            Spacer()
-                            Text("\(item.amount.formatted()) \(item.unit)")
-                                .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(item.name)
+                                Spacer()
+                                Text("\(item.amount.formatted()) \(item.unit)")
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let percent = RecipeTextParser.percentOfChicken(amount: item.amount, unit: item.unit, baseKg: recipe.baseKg) {
+                                Text("占雞肉 \(percent.formatted(.number.precision(.fractionLength(2))))%")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
