@@ -13,6 +13,8 @@ struct ContentView: View {
                 .tabItem { Label("生產批次", systemImage: "clipboard") }
             InventoryView()
                 .tabItem { Label("庫存", systemImage: "shippingbox") }
+            CostAnalysisView()
+                .tabItem { Label("成本", systemImage: "chart.bar.xaxis") }
             BackupRestoreView()
                 .tabItem { Label("備份", systemImage: "externaldrive") }
         }
@@ -180,7 +182,9 @@ struct CreateBatchView: View {
     @Environment(\.dismiss) private var dismiss
     let recipe: RecipeRecord
     @State private var chickenKg = "18"
+    @State private var selectedMeatID: UUID?
     @Query private var inventoryItems: [InventoryItem]
+    private var meatItems: [InventoryItem] { inventoryItems.filter { $0.stockCategory == "meat" } }
     @State private var showShortage = false
     @State private var shortageMessage = ""
 
@@ -190,7 +194,18 @@ struct CreateBatchView: View {
                 Section("生產批次") {
                     LabeledContent("配方", value: recipe.name)
                     LabeledContent("配方版本", value: recipe.version)
-                    TextField("雞肉重量（kg）", text: $chickenKg).keyboardType(.decimalPad)
+                    Picker("肉品品項", selection: $selectedMeatID) {
+                        Text("請選擇肉品").tag(Optional<UUID>.none)
+                        ForEach(meatItems) { item in Text("\(item.name)（\(item.unit)）・\(item.averageCost.formatted(.currency(code: "TWD")))/\(item.unit)").tag(Optional(item.id)) }
+                    }
+                    TextField("肉品重量（kg）", text: $chickenKg).keyboardType(.decimalPad)
+                    if let meat = meatItems.first(where: { $0.id == selectedMeatID }), let kg = Double(chickenKg), kg > 0 {
+                        LabeledContent("肉品預估成本", value: (kg * (convertedAmount(.init(group: "肉品", name: meat.name, amount: 1, unit: "kg"), to: meat.unit) ?? 0) * meat.averageCost).formatted(.currency(code: "TWD")))
+                    }
+                    if let meat = meatItems.first(where: { $0.id == selectedMeatID }), meat.averageCost <= 0 {
+                        Text("肉品進貨單價尚未設定，批次會標示成本待補。").font(.footnote).foregroundStyle(.orange)
+                    }
+                    if meatItems.isEmpty { Text("請先在「庫存」分頁新增並進貨肉品，才能建立批次。").font(.footnote).foregroundStyle(.orange) }
                 }
                 if let kg = Double(chickenKg), kg > 0 {
                     Section("換算預覽") {
@@ -205,13 +220,14 @@ struct CreateBatchView: View {
                 }
             }
             .navigationTitle("建立批次")
+            .onAppear { if selectedMeatID == nil { selectedMeatID = meatItems.first?.id } }
             .alert("庫存不足，無法扣料", isPresented: $showShortage) {
                 Button("知道了", role: .cancel) {}
             } message: { Text(shortageMessage) }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("建立") { create() }.disabled(!(Double(chickenKg).map { $0 > 0 } ?? false))
+                    Button("建立") { create() }.disabled(!(Double(chickenKg).map { $0 > 0 } ?? false) || selectedMeatID == nil)
                 }
             }
         }
@@ -224,59 +240,62 @@ struct CreateBatchView: View {
     }
 
     private func create() {
-        guard let kg = Double(chickenKg), kg > 0 else { return }
+        guard let kg = Double(chickenKg), kg > 0,
+              let meat = meatItems.first(where: { $0.id == selectedMeatID }) else { return }
         let ingredients = scaledIngredients(kg)
         var deductions: [UUID: Double] = [:]
         var shortages: [String] = []
         var costLines: [BatchCostSnapshotLine] = []
-
         for ingredient in ingredients {
             guard let item = inventoryItems.first(where: {
-                $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
+                $0.stockCategory == "marinade" && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ==
                 ingredient.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            }), let amount = convertedAmount(ingredient, to: item.unit) else { continue }
+            }), let amount = convertedAmount(ingredient, to: item.unit) else {
+                costLines.append(BatchCostSnapshotLine(ingredientName: ingredient.name, quantity: ingredient.amount,
+                    unit: ingredient.unit, unitCost: 0, totalCost: 0, category: "marinade", missing: true))
+                continue
+            }
             deductions[item.id, default: 0] += amount
         }
-
         for item in inventoryItems {
             guard let amount = deductions[item.id], amount > 0 else { continue }
             if item.onHand + 0.0000001 < amount {
                 shortages.append("\(item.name)：需要 \(amount.formatted()) \(item.unit)，庫存 \(item.onHand.formatted()) \(item.unit)")
             } else {
-                costLines.append(BatchCostSnapshotLine(
-                    ingredientName: item.name,
-                    quantity: amount,
-                    unit: item.unit,
-                    unitCost: item.averageCost,
-                    totalCost: amount * item.averageCost
-                ))
+                costLines.append(BatchCostSnapshotLine(ingredientName: item.name, quantity: amount, unit: item.unit,
+                    unitCost: item.averageCost, totalCost: item.averageCost > 0 ? amount * item.averageCost : 0,
+                    category: "marinade", missing: item.averageCost <= 0))
             }
         }
-
+        guard let meatRequired = convertedAmount(.init(group: "肉品", name: meat.name, amount: kg, unit: "kg"), to: meat.unit) else {
+            shortageMessage = "肉品單位需使用 kg 或 g。"; showShortage = true; return
+        }
+        if meat.onHand + 0.0000001 < meatRequired {
+            shortages.append("\(meat.name)：需要 \(meatRequired.formatted()) \(meat.unit)，庫存 \(meat.onHand.formatted()) \(meat.unit)")
+        }
+        costLines.append(BatchCostSnapshotLine(ingredientName: meat.name, quantity: meatRequired, unit: meat.unit,
+            unitCost: meat.averageCost, totalCost: meat.averageCost > 0 ? meatRequired * meat.averageCost : 0,
+            category: "meat", missing: meat.averageCost <= 0))
         if !shortages.isEmpty {
             shortageMessage = shortages.joined(separator: "\n")
             showShortage = true
             return
         }
-
-        let snapshot = BatchSnapshot(recipeName: recipe.name, recipeVersion: recipe.version, chickenKg: kg, ingredients: ingredients)
+        let snapshot = BatchSnapshot(recipeName: recipe.name, recipeVersion: recipe.version, chickenKg: kg,
+                                     ingredients: ingredients, meatName: meat.name)
         let code = "MM-" + Date.now.formatted(.dateTime.year().month().day().hour().minute())
         let batch = BatchRecord(code: code, snapshot: snapshot)
         batch.costSnapshot = costLines
+        meat.onHand -= meatRequired
+        meat.updatedAt = .now
         for item in inventoryItems {
             guard let amount = deductions[item.id], amount > 0 else { continue }
             item.onHand -= amount
             item.updatedAt = .now
         }
         context.insert(batch)
-        do {
-            try context.save()
-            dismiss()
-        } catch {
-            context.rollback()
-        }
+        do { try context.save(); dismiss() } catch { context.rollback() }
     }
-
     private func convertedAmount(_ ingredient: RecipeIngredient, to inventoryUnit: String) -> Double? {
         if ingredient.unit == inventoryUnit { return ingredient.amount }
         if ingredient.unit == "g" && inventoryUnit == "kg" { return ingredient.amount / 1000 }
@@ -308,6 +327,42 @@ struct BatchListView: View {
     }
 }
 
+struct CostAnalysisView: View {
+    @Query(sort: \BatchRecord.createdAt, order: .reverse) private var batches: [BatchRecord]
+    private var knownTotal: Double { batches.reduce(0) { subtotal, batch in subtotal + batch.costSnapshot.filter { $0.missing != true }.reduce(0) { $0 + $1.totalCost } } }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("累計批次已知成本") {
+                    LabeledContent("已記錄成本", value: knownTotal.formatted(.currency(code: "TWD")))
+                    Text("累計數字僅加總已有成本快照的項目；標示待補者不視為零成本。").font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("批次成本明細") {
+                    if batches.isEmpty { ContentUnavailableView("尚無生產批次", systemImage: "chart.bar", description: Text("建立批次後，肉品與醃料成本會顯示於此。")) }
+                    ForEach(batches) { batch in
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack { Text(batch.code).font(.headline); Spacer(); Text(batch.createdAt.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
+                            Text("\(batch.snapshot?.meatName ?? "未記錄肉品")・\(batch.chickenKg.formatted()) kg").font(.subheadline)
+                            if batch.costSnapshot.isEmpty {
+                                Text("此批次沒有成本快照（可能為舊批次）。").font(.caption).foregroundStyle(.orange)
+                            } else {
+                                let meatCost = batch.costSnapshot.filter { $0.category == "meat" && $0.missing != true }.reduce(0) { $0 + $1.totalCost }
+                                let marinadeCost = batch.costSnapshot.filter { $0.category != "meat" && $0.missing != true }.reduce(0) { $0 + $1.totalCost }
+                                let missing = batch.costSnapshot.contains { $0.missing == true }
+                                Text("肉品 \(meatCost.formatted(.currency(code: "TWD")))＋醃料 \(marinadeCost.formatted(.currency(code: "TWD")))＝已知 \((meatCost + marinadeCost).formatted(.currency(code: "TWD")))")
+                                    .font(.caption)
+                                if missing { Text("部分肉品或醃料成本待補，以上為已知成本。").font(.caption).foregroundStyle(.orange) }
+                            }
+                        }.padding(.vertical, 3)
+                    }
+                }
+            }
+            .navigationTitle("生產成本")
+        }
+    }
+}
+
 struct BatchDetailView: View {
     @Environment(\.modelContext) private var context
     let batch: BatchRecord
@@ -328,7 +383,8 @@ struct BatchDetailView: View {
             Section("批次資訊") {
                 LabeledContent("配方", value: batch.recipeName)
                 LabeledContent("版本", value: batch.recipeVersion)
-                LabeledContent("雞肉重量", value: "\(batch.chickenKg.formatted()) kg")
+                LabeledContent("肉品", value: batch.snapshot?.meatName ?? "舊批次／未指定")
+                LabeledContent("肉品重量", value: "\(batch.chickenKg.formatted()) kg")
             }
             if !batch.costSnapshot.isEmpty {
                 Section("批次原料成本快照") {
@@ -337,14 +393,18 @@ struct BatchDetailView: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(line.ingredientName)
-                                Text("\(line.quantity.formatted()) \(line.unit) × \(line.unitCost.formatted(.currency(code: "TWD")))")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                Text(line.missing == true ? (line.category == "meat" ? "肉品成本待補：請補登進貨單價" : "醃料成本待補：請確認庫存品項與單價") : "\(line.category == "meat" ? "肉品" : "醃料")・\(line.quantity.formatted()) \(line.unit) × \(line.unitCost.formatted(.currency(code: "TWD")))")
+                                    .font(.caption).foregroundColor(line.missing == true ? .orange : .secondary)
                             }
                             Spacer()
                             Text(line.totalCost.formatted(.currency(code: "TWD")))
                         }
                     }
-                    LabeledContent("已追蹤原料成本", value: batch.costSnapshot.reduce(0) { $0 + $1.totalCost }.formatted(.currency(code: "TWD")))
+                    LabeledContent("目前已知成本", value: batch.costSnapshot.reduce(0) { $0 + $1.totalCost }.formatted(.currency(code: "TWD")))
+                    if batch.costSnapshot.contains(where: { $0.missing == true }) {
+                        Text("部分肉品或醃料未設定庫存或成本；目前總額為已知成本，補齊品項後需新批次才會完整記錄。")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
                 }
             }
             if let snapshot = batch.snapshot {

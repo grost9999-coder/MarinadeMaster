@@ -2,6 +2,7 @@
   const $ = (id) => document.getElementById(id);
   const modal = $("purchaseModal");
   const form = $("purchaseForm");
+  const categorySelect = $("purchaseCategory");
   const itemSelect = $("purchaseItem");
   const quantityInput = $("purchaseQty");
   const priceInput = $("purchasePrice");
@@ -19,7 +20,17 @@
   }
 
   function selectedStock() {
-    return db.stock.find((item) => item.name === itemSelect.value) || null;
+    return db.stock.find((item) => item.name === itemSelect.value && (item.category || "marinade") === categorySelect.value) || null;
+  }
+
+  function populateItems() {
+    const category = categorySelect.value;
+    const items = db.stock.filter((item) => (item.category || "marinade") === category);
+    itemSelect.innerHTML = '<option value="">選擇品項</option>' + items
+      .map((item) => `<option value="${esc(item.name)}">${esc(item.name)}（${esc(item.unit)}）</option>`)
+      .join("");
+    if (items.length === 1) itemSelect.value = items[0].name;
+    updatePreview();
   }
 
   function updatePreview() {
@@ -45,17 +56,15 @@
     setError("");
     const today = new Date();
     $("purchaseDate").value = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-    itemSelect.innerHTML = '<option value="">選擇原料</option>' + db.stock
-      .map((item) => `<option value="${esc(item.name)}">${esc(item.name)}（${esc(item.unit)}）</option>`)
-      .join("");
-    if (db.stock.length === 1) itemSelect.value = db.stock[0].name;
-    updatePreview();
+    categorySelect.value = window.stockCategoryFilterValue || "marinade";
+    populateItems();
     if (typeof modal.showModal === "function") modal.showModal();
     else modal.setAttribute("open", "");
     itemSelect.focus();
   }
 
   $("purchaseStock").onclick = openForm;
+  categorySelect.addEventListener("change", populateItems);
   itemSelect.addEventListener("change", updatePreview);
   quantityInput.addEventListener("input", updatePreview);
   priceInput.addEventListener("input", updatePreview);
@@ -85,6 +94,7 @@
       id: "P" + Date.now() + "-" + Math.random().toString(36).slice(2, 7),
       date,
       name: stock.name,
+      category: categorySelect.value,
       unit: stock.unit,
       qty,
       unitPrice,
@@ -100,7 +110,7 @@
       db.purchases.push(purchase);
       db.ledger.push({
         date: new Date(date + "T12:00:00").toISOString(),
-        type: "進貨",
+        type: categorySelect.value === "meat" ? "肉品進貨" : "醃料進貨",
         batch: supplier || "進貨",
         name: stock.name,
         delta: qty,

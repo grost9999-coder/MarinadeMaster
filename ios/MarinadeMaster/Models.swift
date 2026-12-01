@@ -14,6 +14,7 @@ struct BatchSnapshot: Codable {
     var recipeVersion: String
     var chickenKg: Double
     var ingredients: [RecipeIngredient]
+    var meatName: String? = nil
 }
 
 @Model
@@ -84,6 +85,8 @@ struct BatchCostSnapshotLine: Codable {
     var unit: String
     var unitCost: Double
     var totalCost: Double
+    var category: String? = nil
+    var missing: Bool? = nil
 }
 
 @Model
@@ -147,18 +150,22 @@ final class InventoryItem {
     var id: UUID
     var name: String
     var unit: String
+    var category: String?
     var onHand: Double
     var averageCost: Double
     var updatedAt: Date
 
-    init(name: String, unit: String, onHand: Double = 0, averageCost: Double = 0) {
+    init(name: String, unit: String, category: String = "marinade", onHand: Double = 0, averageCost: Double = 0) {
         self.id = UUID()
         self.name = name
         self.unit = unit
+        self.category = category
         self.onHand = onHand
         self.averageCost = averageCost
         self.updatedAt = .now
     }
+
+    var stockCategory: String { category ?? "marinade" }
 }
 
 @Model
@@ -166,6 +173,7 @@ final class InventoryPurchase {
     var id: UUID
     var itemName: String
     var unit: String
+    var category: String?
     var quantity: Double
     var unitPrice: Double
     var supplier: String
@@ -173,10 +181,11 @@ final class InventoryPurchase {
     var createdAt: Date
     var totalCost: Double { quantity * unitPrice }
 
-    init(itemName: String, unit: String, quantity: Double, unitPrice: Double, supplier: String, note: String) {
+    init(itemName: String, unit: String, category: String = "marinade", quantity: Double, unitPrice: Double, supplier: String, note: String) {
         self.id = UUID()
         self.itemName = itemName
         self.unit = unit
+        self.category = category
         self.quantity = quantity
         self.unitPrice = unitPrice
         self.supplier = supplier
